@@ -454,22 +454,45 @@ def extract_stream(video_path, ffmpeg_exe, index, codec):
 # ==============================================================================
 # Processing
 # ==============================================================================
-def save_and_report(content, ext, out_path):
+def save_and_report(content, ext, video_path, ffmpeg_exe = None, extract_subs = True, no_embed = True):
+    sub_path = os.path.splitext(video_path)[0] + ext
     fixer = fix_ass if ext in (".ass", ".ssa") else fix_srt
     fixed, total, changed, review = fixer(content)
-    with open(out_path, "w", encoding="utf-8", newline="\r\n") as f:
+    with open(sub_path, "w", encoding="utf-8", newline="\r\n") as f:
         f.write(fixed.rstrip("\n") + "\n")
-    print(f"  Saved: {os.path.basename(out_path)}")
+    if extract_subs:
+        print(f"  Saved: {os.path.basename(sub_path)}")
     print(f"  Restored {total} name(s) in {len(changed)} cue(s).")
     if review:
         print(f"  {len(review)} cue(s) start a sentence with a word that might be a renamed name;")
         print("  left unchanged, worth a quick look:")
         for label in review:
             print(f"    - {label}")
-    return True
+    
+    if not no_embed:
+        temp_path, ext = os.path.splitext(video_path)
+        temp_path += "temp" + ext
+        os.rename(video_path, temp_path)
+        cmd = [ffmpeg_exe, "-i", temp_path, "-i", sub_path,
+                "-map", "0:v",
+                "-map", "0:a",
+                "-map", "1",
+                "-c", "copy",
+                video_path]
+        res = subprocess.run(cmd, capture_output=True)
+        if res.returncode == 0:
+            print(f"{os.path.basename(sub_path)} written to {os.path.basename(video_path)}!")
+            os.remove(temp_path)
+            if not review:
+                os.remove(sub_path)
+            return True
+        else:
+            print(f"Couldn't embed!\nSubtitle file {os.path.basename(sub_path)} was still saved.")
+            return False
+    else:
+        return True
 
-
-def process_video(video_path, ffmpeg_exe, ffprobe_exe):
+def process_video(video_path, ffmpeg_exe, ffprobe_exe, extract_subs, no_embed):
     print(f"\nProcessing: {os.path.basename(video_path)}")
     if not ffmpeg_exe or not ffprobe_exe:
         print("  [ERROR] FFmpeg (ffmpeg + ffprobe) not found. Install it with: winget install Gyan.FFmpeg")
@@ -487,7 +510,7 @@ def process_video(video_path, ffmpeg_exe, ffprobe_exe):
     if content is None:
         print(f"  [ERROR] Failed to extract subtitle track: {err}")
         return False
-    return save_and_report(content, ext, os.path.splitext(video_path)[0] + ext)
+    return save_and_report(content, ext, video_path, ffmpeg_exe, extract_subs, no_embed)
 
 
 def process_subtitle(sub_path):
@@ -532,7 +555,7 @@ def main():
     args = [a for a in sys.argv[1:] if a not in ("--no-pause", "--check-wiki")]
     print("=" * 60)
     print(" JoJo's Bizarre Adventure: Steel Ball Run")
-    print(" Subtitle Extractor & Original Name Restorer")
+    print(" Original Name Restorer")
     print("=" * 60)
 
     up_to_date = None
@@ -540,6 +563,14 @@ def main():
         up_to_date = check_wiki()
         if not args:  # only the check was asked for
             return 0 if up_to_date else 1
+
+    extract_subs = False
+    if "--extract-subs" in sys.argv:
+        extract_subs = True
+
+    no_embed = False
+    if "--no-embed" in sys.argv:
+        no_embed = True
 
     # No arguments (double-click): process the videos in this script's folder.
     targets = collect_targets(args or [os.path.dirname(os.path.abspath(__file__))])
@@ -565,7 +596,7 @@ def main():
             if os.path.splitext(target)[1].lower() in SUB_EXTS:
                 ok += process_subtitle(target)
             else:
-                ok += process_video(target, ffmpeg_exe, ffprobe_exe)
+                ok += process_video(target, ffmpeg_exe, ffprobe_exe, extract_subs, no_embed)
         except Exception as e:  # keep going with the other files
             print(f"  [ERROR] {type(e).__name__}: {e}")
 
